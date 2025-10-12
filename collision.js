@@ -179,6 +179,7 @@ export class CollisionManager {
 
             if (distance < minDistance) {
                 const penetration = minDistance - distance;
+                if (penetration <= 1e-5) continue; // Ignore tiny penetrations
 
                 this.temp.collisionNormal.subVectors(this.temp.closestPoint1, this.temp.closestPoint2).normalize();
 
@@ -187,23 +188,32 @@ export class CollisionManager {
                 const parentBone = colA.parentBone;
                 if (!parentBone) continue;
 
-                this.temp.parentInverse.copy(parentBone.parent.matrixWorld).invert();
-
-                // Transform normal into the parent bone's local space.
-                const localNormal = this.temp.collisionNormal.clone().transformDirection(this.temp.parentInverse);
-
-                // We want to rotate the parent bone to move the arm/leg out.
-                // The rotation axis is perpendicular to both the normal and the vector from parent to collision point.
                 const parentPos = parentBone.getWorldPosition(new THREE.Vector3());
                 const parentToCollision = this.temp.closestPoint1.clone().sub(parentPos);
-                
-                this.temp.correctionAxis.crossVectors(parentToCollision, this.temp.collisionNormal).normalize();
+                const parentToCollisionLength = parentToCollision.length();
 
+                // --- SAFETY CHECKS ---
+                // Avoid division by zero if collision is at the parent joint's origin.
+                if (parentToCollisionLength < 1e-5) continue;
+
+                this.temp.correctionAxis.crossVectors(parentToCollision, this.temp.collisionNormal);
+
+                // Avoid normalizing a zero vector if the vectors are parallel.
+                if (this.temp.correctionAxis.lengthSq() < 1e-8) {
+                     // The collision normal is parallel to the bone.
+                     // We can't find a unique rotation axis. Skip correction for this frame.
+                     continue;
+                }
+                this.temp.correctionAxis.normalize();
+                
                 // Heuristic for rotation angle - proportional to penetration depth.
-                const angle = penetration / parentToCollision.length();
-                if (angle > 1e-5) {
+                const angle = penetration / parentToCollisionLength;
+                
+                // --- FINAL SAFETY CHECKS for angle ---
+                if (angle > 1e-5 && Number.isFinite(angle)) {
                      this.temp.correctionQuat.setFromAxisAngle(this.temp.correctionAxis, angle);
                      parentBone.quaternion.premultiply(this.temp.correctionQuat);
+                     parentBone.updateWorldMatrix(false, true); // Update children matrices
                 }
             }
         }
