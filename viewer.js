@@ -71,7 +71,7 @@ export class Viewer {
             this.mixer.update(deltaTime);
         }
 
-        if (this.collisionManager) {
+        if (this.collisionManager && this.model?.visible) {
             this.collisionManager.update();
         }
         

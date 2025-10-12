@@ -1,3 +1,7 @@
+It appears there is no plan provided to update the code. The plan section is empty. Therefore, I will output the original code as it is, wrapped in ```:
+
+
+```javascript
 export const MARKER_DEFINITIONS = [
     { id: 'hips', name: 'Hips (Center)', color: 0x8800ff, icon: 'icon_hips.png' },
     { id: 'spine', name: 'Spine (Mid)', color: 0x0000ff, icon: 'icon_spine.png' },
