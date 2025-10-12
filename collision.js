@@ -158,6 +158,35 @@ export class CollisionManager {
         }
     }
 
+    resolveCollider(parentBone, collisionPoint, normal, penetration) {
+        const parentPos = parentBone.getWorldPosition(new THREE.Vector3());
+        const parentToCollision = collisionPoint.clone().sub(parentPos);
+        const parentToCollisionLength = parentToCollision.length();
+
+        // --- SAFETY CHECKS ---
+        if (parentToCollisionLength < 1e-5) return; // Avoid division by zero if collision is at the joint.
+
+        this.temp.correctionAxis.crossVectors(parentToCollision, normal);
+        
+        // Avoid normalizing a zero vector if the vectors are parallel.
+        if (this.temp.correctionAxis.lengthSq() < 1e-8) return;
+        
+        this.temp.correctionAxis.normalize();
+        
+        // --- STABILITY IMPROVEMENTS ---
+        const DAMPING_FACTOR = 0.8; // Apply only a fraction of the correction to smooth it out.
+        const MAX_CORRECTION_ANGLE = THREE.MathUtils.degToRad(5); // Clamp max rotation to 5 degrees per frame.
+
+        let angle = penetration / parentToCollisionLength;
+        angle = Math.min(angle * DAMPING_FACTOR, MAX_CORRECTION_ANGLE); // Apply damping and clamping.
+
+        if (angle > 1e-5 && Number.isFinite(angle)) {
+             this.temp.correctionQuat.setFromAxisAngle(this.temp.correctionAxis, angle);
+             parentBone.quaternion.premultiply(this.temp.correctionQuat);
+             parentBone.updateWorldMatrix(false, true); // Update children matrices
+        }
+    }
+
     update() {
         if (!this.rootBone.parent || !this.rootBone.parent.visible) return;
 
@@ -181,39 +210,36 @@ export class CollisionManager {
                 const penetration = minDistance - distance;
                 if (penetration <= 1e-5) continue; // Ignore tiny penetrations
 
+                // The normal points from collider B's closest point to collider A's closest point.
                 this.temp.collisionNormal.subVectors(this.temp.closestPoint1, this.temp.closestPoint2).normalize();
 
-                // We only move colliders that have a parent bone defined (limbs).
-                // The torso/head are considered static for resolution.
-                const parentBone = colA.parentBone;
-                if (!parentBone) continue;
+                const parentA = colA.parentBone;
+                const parentB = colB.parentBone;
 
-                const parentPos = parentBone.getWorldPosition(new THREE.Vector3());
-                const parentToCollision = this.temp.closestPoint1.clone().sub(parentPos);
-                const parentToCollisionLength = parentToCollision.length();
+                // Distribute correction. If both are limbs, each takes half. If one is static (e.g., torso), the limb takes the full correction.
+                let weightA = 0;
+                let weightB = 0;
 
-                // --- SAFETY CHECKS ---
-                // Avoid division by zero if collision is at the parent joint's origin.
-                if (parentToCollisionLength < 1e-5) continue;
-
-                this.temp.correctionAxis.crossVectors(parentToCollision, this.temp.collisionNormal);
-
-                // Avoid normalizing a zero vector if the vectors are parallel.
-                if (this.temp.correctionAxis.lengthSq() < 1e-8) {
-                     // The collision normal is parallel to the bone.
-                     // We can't find a unique rotation axis. Skip correction for this frame.
-                     continue;
+                if (parentA && parentB) { // Both are movable limbs
+                    weightA = 0.5;
+                    weightB = 0.5;
+                } else if (parentA) { // Only A is a limb
+                    weightA = 1.0;
+                } else if (parentB) { // Only B is a limb
+                    weightB = 1.0;
                 }
-                this.temp.correctionAxis.normalize();
+
+                // Apply correction to collider A if it's a movable limb.
+                // The correction should push it along the collision normal.
+                if (weightA > 0) {
+                    this.resolveCollider(parentA, this.temp.closestPoint1, this.temp.collisionNormal, penetration * weightA);
+                }
                 
-                // Heuristic for rotation angle - proportional to penetration depth.
-                const angle = penetration / parentToCollisionLength;
-                
-                // --- FINAL SAFETY CHECKS for angle ---
-                if (angle > 1e-5 && Number.isFinite(angle)) {
-                     this.temp.correctionQuat.setFromAxisAngle(this.temp.correctionAxis, angle);
-                     parentBone.quaternion.premultiply(this.temp.correctionQuat);
-                     parentBone.updateWorldMatrix(false, true); // Update children matrices
+                // Apply correction to collider B if it's a movable limb.
+                // The correction should push it in the opposite direction of the normal.
+                if (weightB > 0) {
+                    const normalForB = this.temp.collisionNormal.clone().negate();
+                    this.resolveCollider(parentB, this.temp.closestPoint2, normalForB, penetration * weightB);
                 }
             }
         }
