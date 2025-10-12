@@ -142,11 +142,18 @@ export class CollisionManager {
             // Arms vs Head
             ['upperArmL', 'head'], ['forearmL', 'head'],
             ['upperArmR', 'head'], ['forearmR', 'head'],
-            // Legs vs Torso/Head (less common, but can happen)
+            // Legs vs Torso
             ['thighL', 'torso'], ['thighR', 'torso'],
-             // Arm self-collision (e.g. crossing arms)
+            // Arm self-collision (e.g. crossing arms)
             ['forearmL', 'upperArmR'], ['forearmR', 'upperArmL'],
             ['forearmL', 'forearmR'],
+            // Leg self-collision
+            ['thighL', 'thighR'],
+            ['lowerLegL', 'thighR'],
+            ['lowerLegR', 'thighL'],
+            // Arm vs opposite Leg
+            ['forearmL', 'thighR'],
+            ['forearmR', 'thighL'],
         ];
 
         for (const [nameA, nameB] of pairs) {
@@ -174,8 +181,8 @@ export class CollisionManager {
         this.temp.correctionAxis.normalize();
         
         // --- STABILITY IMPROVEMENTS ---
-        const DAMPING_FACTOR = 0.8; // Apply only a fraction of the correction to smooth it out.
-        const MAX_CORRECTION_ANGLE = THREE.MathUtils.degToRad(5); // Clamp max rotation to 5 degrees per frame.
+        const DAMPING_FACTOR = 0.5; // Apply only a fraction of the correction to smooth it out.
+        const MAX_CORRECTION_ANGLE = THREE.MathUtils.degToRad(2.5); // Clamp max rotation to 2.5 degrees per frame.
 
         let angle = penetration / parentToCollisionLength;
         angle = Math.min(angle * DAMPING_FACTOR, MAX_CORRECTION_ANGLE); // Apply damping and clamping.

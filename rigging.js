@@ -83,7 +83,7 @@ async function calculateBoneRadii(bones, markerPositions, mesh) {
         if (distances.length > 0) {
             const avgDistance = distances.reduce((a, b) => a + b, 0) / distances.length;
             // Add a 10% safety margin.
-            bone.userData.meshRadius = avgDistance * 1.10; 
+            bone.userData.meshRadius = avgDistance * 0.95; 
         } else {
             // Fallback if no intersections are found.
             bone.userData.meshRadius = 0.05; 
