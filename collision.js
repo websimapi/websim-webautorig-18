@@ -12,8 +12,8 @@ function closestPointOnSegment(point, segStart, segEnd) {
     return segStart.clone().add(segmentVector.multiplyScalar(t));
 }
 
-// Calculates the shortest distance between two line segments.
-function distanceSegmentSegment(s1p1, s1p2, s2p1, s2p2) {
+// Calculates the shortest distance and closest points between two line segments.
+function closestPointsSegmentSegment(s1p1, s1p2, s2p1, s2p2) {
     const u = s1p2.clone().sub(s1p1);
     const v = s2p2.clone().sub(s2p1);
     const w = s1p1.clone().sub(s2p1);
@@ -68,9 +68,11 @@ function distanceSegmentSegment(s1p1, s1p2, s2p1, s2p2) {
 
     sc = (Math.abs(sN) < 1e-7 ? 0.0 : sN / sD);
     tc = (Math.abs(tN) < 1e-7 ? 0.0 : tN / tD);
+    
+    const closestPoint1 = s1p1.clone().add(u.multiplyScalar(sc));
+    const closestPoint2 = s2p1.clone().add(v.multiplyScalar(tc));
 
-    const dP = w.clone().add(u.multiplyScalar(sc)).sub(v.multiplyScalar(tc));
-    return dP.length();
+    return { closestPoint1, closestPoint2 };
 }
 
 
@@ -82,6 +84,17 @@ export class CollisionManager {
         this.colliders = [];
         this.collisionPairs = [];
 
+        // Temporary objects to avoid garbage collection in the update loop
+        this.temp = {
+            p1: new THREE.Vector3(), p2: new THREE.Vector3(),
+            p3: new THREE.Vector3(), p4: new THREE.Vector3(),
+            closestPoint1: new THREE.Vector3(), closestPoint2: new THREE.Vector3(),
+            collisionNormal: new THREE.Vector3(),
+            correctionAxis: new THREE.Vector3(),
+            correctionQuat: new THREE.Quaternion(),
+            parentInverse: new THREE.Matrix4(),
+        };
+
         this.buildColliders();
         this.defineCollisionPairs();
     }
@@ -91,19 +104,20 @@ export class CollisionManager {
         const bodyParts = {
             torso: { start: 'hips', end: 'neck' },
             head: { start: 'neck', end: 'head' },
-            upperArmL: { start: 'left_shoulder', end: 'left_elbow' },
-            forearmL: { start: 'left_elbow', end: 'left_wrist' },
-            upperArmR: { start: 'right_shoulder', end: 'right_elbow' },
-            forearmR: { start: 'right_elbow', end: 'right_wrist' },
-            thighL: { start: 'left_hip', end: 'left_knee' },
-            lowerLegL: { start: 'left_knee', end: 'left_ankle' },
-            thighR: { start: 'right_hip', end: 'right_knee' },
-            lowerLegR: { start: 'right_knee', end: 'right_ankle' },
+            upperArmL: { start: 'left_shoulder', end: 'left_elbow', parent: 'left_shoulder' },
+            forearmL: { start: 'left_elbow', end: 'left_wrist', parent: 'left_shoulder' },
+            upperArmR: { start: 'right_shoulder', end: 'right_elbow', parent: 'right_shoulder' },
+            forearmR: { start: 'right_elbow', end: 'right_wrist', parent: 'right_shoulder' },
+            thighL: { start: 'left_hip', end: 'left_knee', parent: 'left_hip' },
+            lowerLegL: { start: 'left_knee', end: 'left_ankle', parent: 'left_hip' },
+            thighR: { start: 'right_hip', end: 'right_knee', parent: 'right_hip' },
+            lowerLegR: { start: 'right_knee', end: 'right_ankle', parent: 'right_hip' },
         };
 
         for (const [name, part] of Object.entries(bodyParts)) {
             const startBone = this.rootBone.getObjectByName(part.start);
             const endBone = this.rootBone.getObjectByName(part.end);
+            const parentBone = part.parent ? this.rootBone.getObjectByName(part.parent) : null;
 
             if (startBone && endBone) {
                 // The capsule radius is the average of the start and end bones' mesh radii.
@@ -112,6 +126,7 @@ export class CollisionManager {
                     name,
                     startBone,
                     endBone,
+                    parentBone,
                     radius
                 });
             }
@@ -124,11 +139,14 @@ export class CollisionManager {
             // Arms vs Torso
             ['upperArmL', 'torso'], ['forearmL', 'torso'],
             ['upperArmR', 'torso'], ['forearmR', 'torso'],
-            // Legs vs Torso/Head
+            // Arms vs Head
+            ['upperArmL', 'head'], ['forearmL', 'head'],
+            ['upperArmR', 'head'], ['forearmR', 'head'],
+            // Legs vs Torso/Head (less common, but can happen)
             ['thighL', 'torso'], ['thighR', 'torso'],
-            ['thighL', 'head'], ['thighR', 'head'],
-            // Arm self-collision
+             // Arm self-collision (e.g. crossing arms)
             ['forearmL', 'upperArmR'], ['forearmR', 'upperArmL'],
+            ['forearmL', 'forearmR'],
         ];
 
         for (const [nameA, nameB] of pairs) {
@@ -141,12 +159,53 @@ export class CollisionManager {
     }
 
     update() {
-        if (!this.rootBone.visible) return;
+        if (!this.rootBone.parent || !this.rootBone.parent.visible) return;
 
-        // Update world positions for all colliders
-        const worldPos = {
-            start: new THREE.Vector3(),
-            end: new THREE.Vector3()
-        };
+        for (const pair of this.collisionPairs) {
+            const colA = pair.a;
+            const colB = pair.b;
+
+            colA.startBone.getWorldPosition(this.temp.p1);
+            colA.endBone.getWorldPosition(this.temp.p2);
+            colB.startBone.getWorldPosition(this.temp.p3);
+            colB.endBone.getWorldPosition(this.temp.p4);
+
+            const { closestPoint1, closestPoint2 } = closestPointsSegmentSegment(this.temp.p1, this.temp.p2, this.temp.p3, this.temp.p4);
+            this.temp.closestPoint1.copy(closestPoint1);
+            this.temp.closestPoint2.copy(closestPoint2);
+
+            const distance = this.temp.closestPoint1.distanceTo(this.temp.closestPoint2);
+            const minDistance = colA.radius + colB.radius;
+
+            if (distance < minDistance) {
+                const penetration = minDistance - distance;
+
+                this.temp.collisionNormal.subVectors(this.temp.closestPoint1, this.temp.closestPoint2).normalize();
+
+                // We only move colliders that have a parent bone defined (limbs).
+                // The torso/head are considered static for resolution.
+                const parentBone = colA.parentBone;
+                if (!parentBone) continue;
+
+                this.temp.parentInverse.copy(parentBone.parent.matrixWorld).invert();
+
+                // Transform normal into the parent bone's local space.
+                const localNormal = this.temp.collisionNormal.clone().transformDirection(this.temp.parentInverse);
+
+                // We want to rotate the parent bone to move the arm/leg out.
+                // The rotation axis is perpendicular to both the normal and the vector from parent to collision point.
+                const parentPos = parentBone.getWorldPosition(new THREE.Vector3());
+                const parentToCollision = this.temp.closestPoint1.clone().sub(parentPos);
+                
+                this.temp.correctionAxis.crossVectors(parentToCollision, this.temp.collisionNormal).normalize();
+
+                // Heuristic for rotation angle - proportional to penetration depth.
+                const angle = penetration / parentToCollision.length();
+                if (angle > 1e-5) {
+                     this.temp.correctionQuat.setFromAxisAngle(this.temp.correctionAxis, angle);
+                     parentBone.quaternion.premultiply(this.temp.correctionQuat);
+                }
+            }
+        }
     }
 }
